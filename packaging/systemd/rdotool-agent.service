@@ -1,0 +1,17 @@
+[Unit]
+Description=rdotool libei input agent (per-user)
+Documentation=man:rdotool-agent(1)
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+# Adjust if the binary lives elsewhere (e.g. /usr/local/bin/rdotool-agent
+# for a system-wide install). The default targets the per-user install
+# recipe in README.md.
+ExecStart=%h/.local/bin/rdotool-agent
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

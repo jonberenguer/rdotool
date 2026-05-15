@@ -1,0 +1,351 @@
+.TH RDOTOOL 1 "2026-05-14" "rdotool 0.1.0" "User Commands"
+.SH NAME
+rdotool \- command-line input automation client
+.SH SYNOPSIS
+.B rdotool
+.RI [ COMMAND ]
+.RI [ args... ]
+.PP
+.B rdotool click
+.RI [ \-r
+.IR N ]
+.RI [ \-D
+.IR ms ]
+.RI [ \-P ]
+.IR hex...
+.PP
+.B rdotool mousemove
+.RI [ \-w ]
+.RI [ \-a ]
+.RI [ \-x
+.IR X ]
+.RI [ \-y
+.IR Y ]
+.RI [ X
+.IR Y ]
+.PP
+.B rdotool type
+.RI [ \-d
+.IR ms ]
+.RI [ \-H
+.IR ms ]
+.RI [ \-D
+.IR ms ]
+.RI [ \-e
+.IR true|false ]
+.RI [ \-f
+.IR path ]
+.IR string...
+.PP
+.B rdotool key
+.RI [ \-d
+.IR ms ]
+.IR code:state...
+.PP
+.B rdotool stdin
+.RI [ \-H
+.IR ms ]
+.RI [ \-d
+.IR ms ]
+.SH DESCRIPTION
+.B rdotool
+synthesises input events on Linux. It is a thin client that emits
+24\-byte
+.I input_event
+records over an
+.B AF_UNIX SOCK_DGRAM
+socket; one of two daemons binds the socket and translates the
+records into actual events delivered to the compositor or kernel:
+.RS
+.IP \(bu 2
+.BR rdotool-agent (1)
+\- libei translator for default Wayland desktops (GNOME, KDE).
+.IP \(bu 2
+.BR rdotoold (8)
+\- uinput translator for TTYs, wlroots compositors, and headless CI.
+.RE
+.PP
+The client does not pick a backend; whichever daemon is bound to its
+socket wins. Selection is implicit.
+.SH SUBCOMMANDS
+Each subcommand has its own set of options; only the most common are
+listed below. Run
+.B rdotool
+.I COMMAND
+.B \-\-help
+for the full list.
+.SS click
+Emit mouse button events at the cursor's current position. Each
+positional argument is a hex byte encoding a button + edge:
+.PP
+The
+.B low nibble
+selects the button (0 = LEFT, 1 = RIGHT, 2 = MIDDLE, 3 = SIDE, 4 =
+EXTRA, 5 = FORWARD, 6 = BACK, 7 = TASK).
+.PP
+The
+.B high nibble
+selects the edge:
+.IP \(bu 2
+.B 0x40
+\- press (button down).
+.IP \(bu 2
+.B 0x80
+\- release (button up).
+.IP \(bu 2
+.B 0xC0
+\- full click (press then release).
+.IP \(bu 2
+.B 0x00
+\- no event, just a delay of
+.B \-\-next-delay
+ms.
+.PP
+Common combined codes:
+.B 0xC0
+left click,
+.B 0xC1
+right click,
+.B 0xC2
+middle click. See
+.B docs/click.md
+for the full encoding table.
+.PP
+Options:
+.TP
+.BR \-r ", " \-\-repeat " " \fIN\fR
+Repeat the entire sequence
+.I N
+times (default 1). Useful for double-click:
+.BR "rdotool click \-\-repeat 2 0xC0" .
+.TP
+.BR \-D ", " \-\-next-delay " " \fIms\fR
+Milliseconds between events (default 25). A full click sleeps twice.
+.TP
+.BR \-P ", " \-\-press-release
+Force press+release on every button, ignoring the high-nibble edge
+bits.
+.SS mousemove
+Emit relative pointer motion or wheel events.
+.PP
+.RS 4
+.B rdotool mousemove
+.B \-x
+.I X
+.B \-y
+.I Y
+.RE
+.PP
+or, equivalently, positional:
+.B rdotool mousemove
+.I X Y
+.PP
+Options:
+.TP
+.BR \-w ", " \-\-wheel
+Emit wheel events instead of pointer motion.
+.B \-x
+becomes
+.BR REL_HWHEEL ,
+.B \-y
+becomes
+.BR REL_WHEEL .
+A single wheel click is
+.B \-y 1 .
+.TP
+.BR \-a ", " \-\-absolute
+Treat coords as absolute screen coordinates. On the uinput backend
+this uses a kernel teleport trick;
+.B not supported
+on the libei backend.
+.SS type
+Type a string by emitting key events for each character. Capital
+letters are bracketed with LeftShift automatically.
+.PP
+.RS 4
+.B rdotool type
+.I "\(dqhello, world!\(dq"
+.RE
+.PP
+Options:
+.TP
+.BR \-d ", " \-\-key-delay " " \fIms\fR
+Ms between key events (default 20).
+.TP
+.BR \-H ", " \-\-key-hold " " \fIms\fR
+Ms the key is held down before release (default 20).
+.TP
+.BR \-D ", " \-\-next-delay " " \fIms\fR
+Ms between successive positional strings (default 0).
+.TP
+.BR \-f ", " \-\-file " " \fIpath\fR
+Read text from a file
+.RI ( \-
+for stdin).
+.TP
+.BR \-e ", " \-\-escape " " \fItrue|false\fR
+Process backslash escapes (\\n, \\t, \\\\, \\xHH). Defaults to on
+for positional args, off for files.
+.SS key
+Emit raw KEYCODE:STATE events. The lowest-level keyboard subcommand:
+no ASCII translation, no shift bracketing, no layout awareness.
+.PP
+Each positional argument is
+.IR code : state ,
+where
+.I code
+is a Linux input keycode (decimal, or hex with
+.B 0x
+prefix) and
+.I state
+is
+.B 1
+(press) or
+.B 0
+(release).
+.PP
+Modifier combinations follow the pattern
+.BR "<mod down> <key down> <key up> <mod up>" :
+.PP
+.RS 4
+.B "rdotool key 29:1 38:1 38:0 29:0"
+.RS 0
+\- Ctrl+L (29 = LeftCtrl, 38 = L)
+.RE
+.PP
+.B "rdotool key 56:1 15:1 15:0 56:0"
+.RS 0
+\- Alt+Tab
+.RE
+.PP
+.B "rdotool key 125:1 38:1 38:0 125:0"
+.RS 0
+\- Super+L (lock screen on many compositors)
+.RE
+.RE
+.PP
+See
+.B docs/key.md
+for the keycode reference table and detailed examples.
+.PP
+Options:
+.TP
+.BR \-d ", " \-\-key-delay " " \fIms\fR
+Ms between events (default 12).
+.SS stdin
+Forward each byte typed on stdin through the virtual keyboard. Puts
+the terminal into raw / no-echo mode for the duration; restores it
+on EOF or signal (SIGINT / SIGTERM / SIGHUP).
+.PP
+CSI escape sequences for the arrow keys are decoded and forwarded as
+their KEY_UP / KEY_DOWN / KEY_LEFT / KEY_RIGHT equivalents. C0
+control bytes are forwarded as Ctrl+letter combinations.
+.PP
+Options:
+.TP
+.BR \-H ", " \-\-key-hold " " \fIms\fR
+Ms each key is held (default 20).
+.TP
+.BR \-d ", " \-\-key-delay " " \fIms\fR
+Ms between successive keystrokes (default 20).
+.SH EXAMPLES
+Type a string:
+.PP
+.RS 4
+.B rdotool type \(dqhello, world!\(dq
+.RE
+.PP
+Press Enter:
+.PP
+.RS 4
+.B rdotool key 28:1 28:0
+.RE
+.PP
+Ctrl+C:
+.PP
+.RS 4
+.B rdotool key 29:1 46:1 46:0 29:0
+.RE
+.PP
+Move the cursor 100 px right, then click:
+.PP
+.RS 4
+.B "rdotool mousemove \-x 100 \-y 0 && rdotool click 0xC0"
+.RE
+.PP
+Double-click:
+.PP
+.RS 4
+.B rdotool click \-\-repeat 2 0xC0
+.RE
+.PP
+Forward a script's stdin to the focused window:
+.PP
+.RS 4
+.B echo "automated reply" | rdotool type \-f \-
+.RE
+.SH ENVIRONMENT
+.TP
+.B RDOTOOL_SOCKET
+Override the daemon socket path. Default:
+.IR $XDG_RUNTIME_DIR/.rdotool_socket ,
+falling back to
+.IR /tmp/.rdotool_socket .
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 1
+Runtime error from the subcommand (parse failure, daemon error,
+backend failure).
+.TP
+.B 2
+Could not connect to the daemon. Is
+.B rdotool-agent
+or
+.B rdotoold
+running?
+.SH FILES
+.TP
+.I $XDG_RUNTIME_DIR/.rdotool_socket
+The default daemon socket path. Overridable via
+.B $RDOTOOL_SOCKET
+or
+.B \-p
+on the daemon side.
+.SH NOTES
+.PP
+The client carries no
+.B libei
+or async dependencies. It is approximately 800\ KB stripped.
+.PP
+On GNOME / KDE Wayland the
+.B rdotool-agent
+binary must be running and its socket must be bound, otherwise the
+client exits with status 2. On TTYs and wlroots compositors,
+.BR rdotoold (8)
+is the equivalent.
+.SH SEE ALSO
+.BR rdotool-agent (1),
+.BR rdotoold (8)
+.PP
+Project documentation is in the
+.B docs/
+directory of the source tree, with
+.B docs/key.md
+and
+.B docs/click.md
+providing detailed references for the
+.B key
+and
+.B click
+subcommands.
+.PP
+The authoritative list of keycodes and button codes lives in
+.IR /usr/include/linux/input-event-codes.h .
+.SH AUTHORS
+The rdotool project. Originally a port of a smaller C tool;
+redesigned to use libei via the XDG
+.B RemoteDesktop
+portal so it works on default Wayland desktops.

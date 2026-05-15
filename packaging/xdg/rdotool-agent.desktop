@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=rdotool agent
+Comment=libei input translator for rdotool clients
+Exec=rdotool-agent
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

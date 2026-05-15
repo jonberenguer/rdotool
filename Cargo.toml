@@ -1,0 +1,51 @@
+[package]
+name = "rdotool"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.86"
+description = "Linux command-line input automation (libei via XDG portal; uinput optional)"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "rdotool"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rdotool"
+path = "src/bin/rdotool.rs"
+
+[[bin]]
+name = "rdotoold"
+path = "src/bin/rdotoold.rs"
+required-features = ["uinput-daemon"]
+
+[[bin]]
+name = "rdotool-agent"
+path = "src/bin/rdotool_agent.rs"
+required-features = ["libei-agent"]
+
+[features]
+default = ["libei-agent"]
+libei-agent  = ["dep:ashpd", "dep:reis", "dep:tokio"]
+uinput-daemon = []
+
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+nix = { version = "0.29", default-features = false, features = ["fs", "ioctl", "term", "signal", "user"] }
+libc = "0.2"
+thiserror = "1"
+
+# libei-backend stack. Pulled in only with `--features libei-backend`
+# (which is the default). Drops out cleanly with `--no-default-features
+# --features uinput-backend`.
+ashpd = { version = "0.9", default-features = false, features = ["tokio"], optional = true }
+reis  = { version = "0.4", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"], optional = true }
+
+[profile.release]
+strip = true
+lto = "thin"
+opt-level = 3
+codegen-units = 1
+panic = "abort"

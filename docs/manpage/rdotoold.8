@@ -1,0 +1,266 @@
+.TH RDOTOOLD 8 "2026-05-14" "rdotool 0.1.0" "System Administration"
+.SH NAME
+rdotoold \- uinput translator daemon for rdotool clients
+.SH SYNOPSIS
+.B rdotoold
+.RI [ \-p
+.IR path ]
+.RI [ \-P
+.IR mode ]
+.RI [ \-o
+.IR uid:gid ]
+.RI [ \-m ]
+.RI [ \-k ]
+.RI [ \-T ]
+.SH DESCRIPTION
+.B rdotoold
+is a daemon that owns
+.I /dev/uinput
+on behalf of
+.BR rdotool (1)
+clients. It receives 24\-byte
+.I input_event
+records over an
+.B AF_UNIX SOCK_DGRAM
+socket and writes them to the kernel
+.B uinput
+device, which then delivers them through the standard Linux input
+layer.
+.PP
+This is the right backend on:
+.IP \(bu 2
+TTYs and headless / CI environments.
+.IP \(bu 2
+.BR wlroots -based
+compositors (Sway, Hyprland).
+.IP \(bu 2
+X11 sessions.
+.PP
+On default GNOME and KDE Plasma Wayland sessions, Mutter / KWin
+filter synthetic
+.B BUS_VIRTUAL
+uinput devices and the events do not reach foreground applications;
+use
+.BR rdotool-agent (1)
+on those.
+.PP
+.B rdotoold
+must be able to write to
+.IR /dev/uinput .
+By default this requires root; alternatively a udev rule (see
+.B FILES )
+can delegate access to a Unix group.
+.B rdotoold
+does not drop privileges.
+.SH OPTIONS
+.TP
+.BR \-p ", " \-\-socket-path " " \fIpath\fR
+Override the socket path. Default:
+.IR $RDOTOOL_SOCKET ,
+then
+.IR $XDG_RUNTIME_DIR/.rdotool_socket ,
+then
+.IR /tmp/.rdotool_socket .
+.IP
+Note: when started via
+.B sudo
+without
+.BR --preserve-env=XDG_RUNTIME_DIR ,
+.B XDG_RUNTIME_DIR
+is stripped and the daemon falls back to
+.IR /tmp/.rdotool_socket ,
+while the client (running in your user shell) still looks in
+.IR $XDG_RUNTIME_DIR/ .
+Either preserve the variable or pin both sides with
+.BR \-p .
+.TP
+.BR \-P ", " \-\-socket-perm " " \fImode\fR
+Set the socket file permission, in octal. Default
+.BR 0600 .
+.TP
+.BR \-o ", " \-\-socket-own " " \fIUID:GID\fR
+Change the socket owner. Useful when running as root but wanting a
+non-root user to be the sole client.
+.TP
+.BR \-m ", " \-\-mouse-off
+Disable the mouse capability (do not register
+.BR EV_REL ).
+.TP
+.BR \-k ", " \-\-keyboard-off
+Disable the keyboard capability (do not register
+.BR EV_KEY ).
+.TP
+.BR \-T ", " \-\-touch-on
+Enable touchscreen capability (register
+.BR EV_ABS ).
+.TP
+.BR \-h ", " \-\-help
+Print help and exit.
+.TP
+.BR \-V ", " \-\-version
+Print version and exit.
+.SH STARTUP
+On successful start:
+.PP
+.RS 4
+.nf
+rdotoold: socket /run/user/<uid>/.rdotool_socket (mode 0600)
+rdotoold: READY
+.fi
+.RE
+.PP
+If
+.I /dev/uinput
+cannot be opened, the daemon exits with status 2 before binding the
+socket.
+.SH OPERATION
+The daemon registers a virtual input device named
+.B "rdotoold virtual device"
+with vendor
+.BR 0x2333 ,
+product
+.BR 0x6666 ,
+and bus type
+.BR BUS_VIRTUAL (0x06) .
+By default it claims the full keyboard keycode range plus the mouse
+button range; the
+.B \-m ,
+.BR \-k ,
+and
+.B \-T
+flags narrow this.
+.PP
+The recv loop reads exactly 24 bytes (one
+.IR input_event )
+per
+.BR recv(2) ,
+applies a defense-in-depth event-type whitelist
+.RB ( EV_SYN
+|
+.B EV_KEY
+|
+.B EV_REL
+|
+.BR EV_ABS ),
+and writes the record straight to the
+.B uinput
+fd. Other event types are dropped.
+.SH ENVIRONMENT
+.TP
+.B RDOTOOL_SOCKET
+Override the default socket path. Has lower priority than
+.BR \-p .
+.TP
+.B XDG_RUNTIME_DIR
+Used when neither
+.B RDOTOOL_SOCKET
+nor
+.B \-p
+is set.
+.SH FILES
+.TP
+.I /dev/uinput
+Required. Default permissions:
+.B 0600
+.BR "root:root" .
+Delegate access to a group with a udev rule:
+.IP
+.nf
+echo 'KERNEL=="uinput", GROUP="input", MODE="0660"' \\
+  | sudo tee /etc/udev/rules.d/99-uinput.rules
+sudo udevadm control --reload-rules
+sudo udevadm trigger
+.fi
+.IP
+Add the user to the
+.B input
+group and re-login. The daemon then no longer needs to run as root.
+.TP
+.I $XDG_RUNTIME_DIR/.rdotool_socket
+Default daemon socket. Removed on graceful shutdown. A stale socket
+left after
+.B kill -9
+is detected and replaced on the next start.
+.SH DIAGNOSTICS
+.TP
+.B "failed to open /dev/uinput: Permission denied"
+Insufficient privileges for
+.IR /dev/uinput .
+Run as root, add the user to the
+.B input
+group, or install the udev rule above.
+.TP
+.B "another daemon is already bound to <path>"
+.B rdotoold
+or
+.BR rdotool-agent (1)
+is already running on this socket path. Stop it first.
+.TP
+.B "failed to bind <path>"
+The socket directory does not exist or is not writable. Check
+.BR $XDG_RUNTIME_DIR .
+.SH SECURITY
+.PP
+.B rdotoold
+runs with whatever privileges its parent gave it \- typically root,
+or as a member of the
+.B input
+group. Anyone with write access to its socket
+.RB ( 0600
+by default, so only the daemon's user) can synthesise any keyboard /
+mouse / touchscreen event the kernel recognises.
+.PP
+A prior C implementation of this daemon
+.BR vfork(2) + execl(3) -d
+.B /usr/bin/xinput
+as root inheriting the invoking user's
+.B $DISPLAY
+and
+.B $XAUTHORITY .
+The Rust port deliberately does not have this code path and must
+not be re-introduced.
+.PP
+There is currently no
+.B SO_PEERCRED
+check on incoming connections; filesystem permissions on the socket
+are the only gate. The whitelist on incoming event types serves as
+defense in depth (a malicious or buggy client cannot force the
+daemon to forward
+.B EV_FF
+or other types the daemon did not register on the kernel side).
+.PP
+TOCTOU on stale-socket cleanup is acceptable while the socket lives
+under
+.IR $XDG_RUNTIME_DIR/ ;
+running with
+.B "-p /tmp/..."
+in a multi-user system is unsafe.
+.SH BUGS / LIMITATIONS
+.IP \(bu 2
+On Wayland compositors that gate synthetic input (GNOME / KDE), the
+kernel sees the events (visible with
+.BR evtest (1))
+but applications do not. Use
+.BR rdotool-agent (1)
+on those compositors.
+.IP \(bu 2
+.BR rdotool (1)
+does not detect a dead daemon at connect time on
+.BR SOCK_DGRAM .
+A stale socket will accept writes that the kernel silently drops.
+If events stop arriving, restart the daemon.
+.SH SEE ALSO
+.BR rdotool (1),
+.BR rdotool-agent (1),
+.BR evtest (1),
+.BR uinput (4),
+.BR udev (7)
+.PP
+.B docs/security.md
+in the source tree describes the trust model in detail.
+The Linux uinput documentation is at
+.UR https://kernel.org/doc/html/latest/input/uinput.html
+kernel.org/doc/html/latest/input/uinput.html
+.UE .
+.SH AUTHORS
+The rdotool project.

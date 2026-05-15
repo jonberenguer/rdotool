@@ -1,0 +1,245 @@
+.TH RDOTOOL-AGENT 1 "2026-05-14" "rdotool 0.1.0" "User Commands"
+.SH NAME
+rdotool-agent \- per-user libei translator for rdotool clients
+.SH SYNOPSIS
+.B rdotool-agent
+.RI [ \-p
+.IR path ]
+.RI [ \-P
+.IR mode ]
+.RI [ \-o
+.IR uid:gid ]
+.SH DESCRIPTION
+.B rdotool-agent
+is a per-user daemon that translates the 24\-byte
+.I input_event
+SOCK_DGRAM wire protocol emitted by
+.BR rdotool (1)
+into libei requests delivered to the Wayland compositor via the XDG
+.B RemoteDesktop
+portal.
+.PP
+This is the recommended backend for default GNOME and KDE Plasma
+Wayland sessions, where the kernel uinput path
+.RB ( rdotoold (8))
+is filtered by the compositor and cannot reach foreground
+applications.
+.PP
+The agent runs unprivileged as the logged-in user. It binds a Unix
+datagram socket
+(by default at
+.IR $XDG_RUNTIME_DIR/.rdotool_socket )
+and serves clients for the lifetime of the user session. Only one
+daemon at a time can be bound to the socket path;
+.B rdotool-agent
+and
+.BR rdotoold (8)
+contend for the same path.
+.SH PORTAL CONSENT
+On first launch the agent opens an XDG portal
+.B RemoteDesktop
+session, which prompts the user with a consent dialog typically
+labelled
+.B "Allow Remote Interactions" .
+After the user clicks
+.B Share
+(with
+.B "Remember this selection"
+enabled), the portal returns a restore token that the agent
+persists to:
+.PP
+.RS 4
+.I $XDG_STATE_HOME/rdotool/restore-token
+.RE
+.PP
+(falling back to
+.I $HOME/.local/state/rdotool/restore-token ),
+with permissions
+.B 0600
+and an atomic
+.B "tmp + rename"
+write. Subsequent agent starts read this token and skip the
+dialog. Deleting the file forces a re-prompt; revoking via GNOME
+Settings or its KDE equivalent invalidates the token server-side as
+well.
+.SH OPTIONS
+.TP
+.BR \-p ", " \-\-socket-path " " \fIpath\fR
+Override the socket path. Default:
+.IR $RDOTOOL_SOCKET ,
+then
+.IR $XDG_RUNTIME_DIR/.rdotool_socket .
+.TP
+.BR \-P ", " \-\-socket-perm " " \fImode\fR
+Set the socket file permission, in octal. Default
+.BR 0600 .
+.TP
+.BR \-o ", " \-\-socket-own " " \fIUID:GID\fR
+Change the socket owner. Rarely needed for a per-user agent;
+provided for parity with
+.BR rdotoold (8).
+.TP
+.BR \-h ", " \-\-help
+Print help and exit.
+.TP
+.BR \-V ", " \-\-version
+Print version and exit.
+.SH STARTUP
+After successful portal handshake and socket bind, the agent prints
+two lines and is ready to serve clients:
+.PP
+.RS 4
+.nf
+rdotool-agent: socket /run/user/<uid>/.rdotool_socket (mode 0600)
+rdotool-agent: READY
+.fi
+.RE
+.PP
+If the portal denies the session or the user cancels the consent
+dialog, the agent exits with status 2 before binding the socket.
+.SH OPERATION
+The agent's recv loop reads 24-byte
+.I input_event
+records and dispatches them to the libei interfaces it holds:
+.TP
+.B EV_SYN
+Calls
+.B device.frame()
+on every emulating device. Flushes any coalesced motion / scroll
+into a single
+.B motion_relative
+/
+.B scroll_discrete
+request per frame (the libei protocol treats more than one of those
+per frame as a violation).
+.TP
+.B EV_KEY
+If
+.B code < BTN_MISC (0x100)
+\- routed to the keyboard device as a
+.B Keyboard.key()
+request.
+If
+.B "code >= BTN_MISC"
+\- routed to the pointer device's
+.B Button.button()
+interface.
+.TP
+.B EV_REL
+Coalesced into pending motion (REL_X / REL_Y) or pending discrete
+scroll (REL_HWHEEL / REL_WHEEL) state; flushed on the next
+.BR EV_SYN .
+.TP
+.B EV_ABS
+Currently rejected with an
+.B InvalidArgument
+error. The libei
+.B PointerAbsolute
+capability is not yet wired up; see
+.B WAYLAND.md
+in the source tree.
+.PP
+Event types outside the
+.B "EV_SYN | EV_KEY | EV_REL | EV_ABS"
+whitelist are silently dropped \- defense in depth, matching the
+filter in
+.BR rdotoold (8).
+.SH ENVIRONMENT
+.TP
+.B RDOTOOL_SOCKET
+Override the default socket path.
+.TP
+.B XDG_RUNTIME_DIR
+Used when neither
+.B RDOTOOL_SOCKET
+nor
+.B \-p
+is set.
+.TP
+.B XDG_STATE_HOME
+Where the portal restore token is persisted. Default
+.IR $HOME/.local/state .
+.TP
+.B RDOTOOL_DEBUG
+If set, the agent prints a one-line summary of the portal-granted
+device flags and a per-device capability map on startup. Useful for
+diagnosing consent / portal-policy issues.
+.SH FILES
+.TP
+.I $XDG_RUNTIME_DIR/.rdotool_socket
+Default daemon socket. Permissions
+.B 0600
+(client-only access by the same user).
+.TP
+.I $XDG_STATE_HOME/rdotool/restore-token
+Persisted portal consent token. Permissions
+.BR 0600 .
+Delete this file to force re-prompt on next start.
+.SH DIAGNOSTICS
+.TP
+.B "libei setup failed: portal: ..."
+The XDG portal call failed. Check
+.B systemctl --user status xdg-desktop-portal xdg-desktop-portal-gnome
+.RB ( or
+.BR \-kde ).
+The portal must be running and the desktop-specific backend
+installed.
+.TP
+.B "libei setup failed: libei: ..."
+The portal granted a session but the libei handshake failed. May
+indicate an incompatible compositor or a libei version mismatch.
+.TP
+.B "another daemon is already bound to <path>"
+.BR rdotoold (8)
+or another agent is already running. Stop it before starting this
+one.
+.SH SECURITY
+.PP
+The agent runs as the invoking user and does not require any
+elevated privileges. The portal consent dialog is the user-facing
+authorisation gate; once granted (and persisted), the restore token
+serves as a credential. Anyone with read access to
+.I $XDG_STATE_HOME/rdotool/restore-token
+can re-establish the libei session as that user.
+.PP
+The socket is filesystem-permission gated
+.RB ( 0600
+by default). There is currently no
+.B SO_PEERCRED
+check on incoming connections; filesystem perms are the only gate.
+.SH BUGS / LIMITATIONS
+.IP \(bu 2
+.B mousemove \-\-absolute
+is not supported on this backend. The libei
+.B PointerAbsolute
+capability is not yet wired up.
+.IP \(bu 2
+Very long-running agent sessions (multi-day) may eventually hit a
+libei ping-timeout disconnect because the agent does not drain
+incoming events after setup. Restart the service to recover.
+.IP \(bu 2
+The libei virtual pointer's logical position is initialised by the
+compositor at session start and updated by every
+.B rdotool mousemove
+within the session. If you restart the agent, the next
+.B rdotool click
+may land somewhere different than where you left off; re-anchor
+with
+.B rdotool mousemove
+if unsure.
+.SH SEE ALSO
+.BR rdotool (1),
+.BR rdotoold (8),
+.BR systemd.unit (5)
+.PP
+.B docs/security.md
+in the source tree describes the trust model in detail.
+.PP
+The libei specification and the XDG
+.B RemoteDesktop
+portal documentation are at
+.UR https://flatpak.github.io/xdg-desktop-portal/
+flatpak.github.io/xdg-desktop-portal
+.UE .
+.SH AUTHORS
+The rdotool project.

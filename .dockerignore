@@ -1,0 +1,7 @@
+target
+build
+.git
+.gitignore
+Dockerfile
+.dockerignore
+README.md
