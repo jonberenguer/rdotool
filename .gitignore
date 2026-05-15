@@ -1,0 +1,7 @@
+/target
+/build
+
+push-to-testsys.sh
+NOTES.md
+TESTING.md
+WAYLAND.md
